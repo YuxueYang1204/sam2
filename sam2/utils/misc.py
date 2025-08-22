@@ -7,7 +7,8 @@
 import os
 import warnings
 from threading import Thread
-
+from torchvision.transforms import functional as F
+from torchvision.transforms import InterpolationMode
 import numpy as np
 import torch
 from PIL import Image
@@ -204,6 +205,15 @@ def load_video_frames(
             async_loading_frames=async_loading_frames,
             compute_device=compute_device,
         )
+    elif isinstance(video_path, torch.Tensor):
+        return load_video_frames_from_tensor(
+            frames=video_path,
+            image_size=image_size,
+            offload_video_to_cpu=offload_video_to_cpu,
+            img_mean=img_mean,
+            img_std=img_std,
+            compute_device=compute_device,
+        )
     else:
         raise NotImplementedError(
             "Only MP4 video and JPEG folder are supported at this moment"
@@ -299,6 +309,41 @@ def load_video_frames_from_video_file(
         images.append(frame.permute(2, 0, 1))
 
     images = torch.stack(images, dim=0).float() / 255.0
+    if not offload_video_to_cpu:
+        images = images.to(compute_device)
+        img_mean = img_mean.to(compute_device)
+        img_std = img_std.to(compute_device)
+    # normalize by mean and std
+    images -= img_mean
+    images /= img_std
+    return images, video_height, video_width
+
+
+def load_video_frames_from_tensor(
+    frames,
+    image_size,
+    offload_video_to_cpu,
+    img_mean=(0.485, 0.456, 0.406),
+    img_std=(0.229, 0.224, 0.225),
+    compute_device=torch.device("cuda"),
+):
+    """
+    Load the video frames from a tensor of shape (T, H, W, 3).
+
+    The frames are resized to image_size x image_size and are loaded to GPU if
+    `offload_video_to_cpu` is `False` and to CPU if `offload_video_to_cpu` is `True`.
+    """
+
+    num_frames = len(frames)
+    if num_frames == 0:
+        raise RuntimeError(f"no images found in {frames}")
+    img_mean = torch.tensor(img_mean, dtype=torch.float32)[:, None, None]
+    img_std = torch.tensor(img_std, dtype=torch.float32)[:, None, None]
+
+    video_height, video_width = frames.shape[1:3]
+    images = frames.permute(0, 3, 1, 2).float() / 255.0
+    images = F.resize(images, (image_size, image_size), interpolation=InterpolationMode.BICUBIC)
+
     if not offload_video_to_cpu:
         images = images.to(compute_device)
         img_mean = img_mean.to(compute_device)
